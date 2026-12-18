@@ -9,6 +9,9 @@ on:
     - cron: '0 6 * * 1'  # Every Monday at 6:00 UTC
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: security-${{ github.ref }}
   cancel-in-progress: true
@@ -24,6 +27,9 @@ jobs:
   gitleaks:
     name: Secret Scanning
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # gitleaks-action lists PR commits via the API
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -32,6 +38,10 @@ jobs:
 
       - name: Run gitleaks (scan recent commits)
         uses: gitleaks/gitleaks-action@v2
+        # push/pull_request scans are BLOCKING. The scheduled/manual full-history
+        # scan is informational only: history may contain already-known leaked
+        # material, which must be rotated, not just ignored.
+        continue-on-error: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
