@@ -1,6 +1,10 @@
 name: Security Scanning
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   schedule:
     - cron: '0 6 * * 1'  # Every Monday at 6:00 UTC
   workflow_dispatch:
@@ -31,7 +35,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
-        continue-on-error: true
 
   # ========================
   # Frontend Audit
