@@ -155,7 +155,7 @@ jobs:
   # ==================
   e2e:
     name: E2E Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [changes, build]
     if: needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch'
     defaults:
@@ -233,6 +233,22 @@ jobs:
         with:
           name: frontend-build
           path: frontend/dist
+
+      # Diagnosis only: names the missing secret(s), never prints any value.
+      - name: Preflight - check deploy secrets
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          missing=""
+          [ -z "$SSH_PRIVATE_KEY" ] && missing="$missing SSH_PRIVATE_KEY"
+          [ -z "$SERVER_HOST" ] && missing="$missing SERVER_HOST"
+          [ -z "$SERVER_USER" ] && missing="$missing SERVER_USER"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing or empty deploy secret(s):$missing. Add them under the 'development' environment (or repository) secrets."
+            exit 1
+          fi
 
       - name: Setup SSH key
         env:
