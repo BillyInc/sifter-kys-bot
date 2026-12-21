@@ -29,22 +29,66 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read  # gitleaks-action lists PR commits via the API
+    # Direct, licence-free gitleaks CLI run. gitleaks-action v2 needs a paid
+    # GITLEAKS_LICENSE for organisation-owned repositories.
+    env:
+      GITLEAKS_VERSION: '8.28.0'
+      # sha256 of gitleaks_8.28.0_linux_x64.tar.gz from the v8.28.0 release
+      GITLEAKS_SHA256: 'a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Run gitleaks (scan recent commits)
-        uses: gitleaks/gitleaks-action@v2
-        # push/pull_request scans are BLOCKING. The scheduled/manual full-history
-        # scan is informational only: history may contain already-known leaked
-        # material, which must be rotated, not just ignored.
-        continue-on-error: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      - name: Install gitleaks (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks-bin"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks-bin" gitleaks
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" version
+
+      # push/pull_request scans are BLOCKING and limited to the commit range
+      # being introduced. The scheduled/manual full-history scan is
+      # informational only: history may contain already-known leaked material,
+      # which must be rotated, not just ignored. Output is always --redact and
+      # no report file is uploaded.
+      - name: Scan commit range (blocking)
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="${PR_BASE_SHA}..${PR_HEAD_SHA}"
+          elif [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ] \
+               || ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            # First push, or "before" is unreachable (force push): scan HEAD only.
+            range="-1 ${PUSH_AFTER}"
+          else
+            range="${PUSH_BEFORE}..${PUSH_AFTER}"
+          fi
+          echo "Scanning git log range: $range"
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" detect \
+            --source . --config .gitleaks.toml \
+            --redact --no-banner --verbose \
+            --log-opts="$range"
+
+      - name: Scan full history (informational)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" detect \
+            --source . --config .gitleaks.toml \
+            --redact --no-banner --verbose
 
   # ========================
   # Frontend Audit
