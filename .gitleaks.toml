@@ -1,14 +1,18 @@
 title = "Sifter KYS Gitleaks Config"
 
+# Keep gitleaks' built-in detection rules; this file only adds allowlists.
+[extend]
+useDefault = true
+
 # Supabase anon keys and WalletConnect project IDs are public client-side values
-[[allowlist]]
+[[allowlists]]
 description = "Public client-side keys (Supabase anon, WalletConnect project ID)"
 paths = [
   '''\.env\.example$''',
   '''frontend/src/''',
 ]
 
-[[allowlist]]
+[[allowlists]]
 description = "Lock files"
 paths = [
   '''pnpm-lock\.yaml$''',
