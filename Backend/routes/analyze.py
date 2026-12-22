@@ -16,6 +16,11 @@ def analyze_tokens():
 
     Rate limited: 5 per hour, 20 per day (applied in app.py)
     """
+    # require_auth lets requests through when Supabase isn't configured. This
+    # route makes paid API calls, so it needs a verified user.
+    if not getattr(request, 'user_id', None):
+        return jsonify({'error': 'Authentication is not configured'}), 503
+
     data = request.json
 
     if not data or not data.get('tokens'):

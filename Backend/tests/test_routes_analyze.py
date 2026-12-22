@@ -39,6 +39,22 @@ class TestAnalyzeTokens:
         )
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize("header", ["Bearer anything", None])
+    @patch("routes.analyze.TokenAnalyzerService")
+    def test_refused_when_auth_not_configured(self, MockAnalyzer, header, client):
+        """require_auth passes everyone without Supabase; no paid work may start."""
+        client.environ_base.pop("HTTP_AUTHORIZATION")
+        headers = {"Authorization": header} if header else {}
+        with patch("auth.is_supabase_available", return_value=False):
+            resp = client.post(
+                "/api/analyze",
+                json={"tokens": [{"ticker": "AAA", "name": "Aaa"}]},
+                headers=headers,
+            )
+        assert resp.status_code == 503
+        assert resp.get_json() == {"error": "Authentication is not configured"}
+        MockAnalyzer.assert_not_called()
+
     @patch("routes.analyze.TokenAnalyzerService")
     def test_single_token_success(self, MockAnalyzer, client):
         instance = MockAnalyzer.return_value
