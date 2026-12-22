@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 import time
 from typing import List, Dict, Optional
+from .api_keys import NOT_CONFIGURED_MESSAGE
 from .twitter_api_pool import TwitterAPIKeyPool
 
 
@@ -44,7 +45,10 @@ class TwitterTweetExtractor:
             key_info = self.api_pool.get_next_key()
             
             if not key_info:
-                print(f"[TWEET EXTRACTOR] ❌ No API keys available")
+                if self.api_pool.get_status()['total_keys'] == 0:
+                    print(f"[TWEET EXTRACTOR] ❌ {NOT_CONFIGURED_MESSAGE}")
+                else:
+                    print(f"[TWEET EXTRACTOR] ❌ No API keys available")
                 return None
             
             api_key = key_info['api_key']
@@ -535,9 +539,13 @@ class TwitterTweetExtractor:
 if __name__ == "__main__":
     from .twitter_api_pool import TwitterAPIKeyPool
     
-    all_keys = [
-        {'user_id': '405920194964049920', 'api_key': 'new1_f62eefe95d5349938ea4f77ca8f198ad', 'name': 'dnjunu'}
-    ]
+    from dotenv import load_dotenv
+    from .api_keys import load_api_keys
+
+    load_dotenv()
+    all_keys = load_api_keys()
+    if not all_keys:
+        raise SystemExit(NOT_CONFIGURED_MESSAGE)
     
     pool = TwitterAPIKeyPool(all_keys)
     

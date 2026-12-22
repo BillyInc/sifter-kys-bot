@@ -243,6 +243,9 @@ Configuration:
    • Multiple TwitterAPI.io keys configured
 """)
 
+    from dotenv import load_dotenv
+    load_dotenv()
+
     # Check environment variables
     birdeye_key = os.environ.get('BIRDEYE_API_KEY')
 
@@ -256,12 +259,13 @@ Configuration:
 
     # Import here to avoid circular imports
     from twitter.twitter_api_pool import TwitterAPIKeyPool
+    from twitter.api_keys import NOT_CONFIGURED_MESSAGE, load_api_keys
 
-    # Initialize API key pool (example with 2 keys)
-    api_keys = [
-        {'user_id': '405920194964049920', 'api_key': 'new1_f62eefe95d5349938ea4f77ca8f198ad', 'name': 'dnjunu'},
-        {'user_id': '405944251155873792', 'api_key': 'new1_8c0aabf38b194412903658bfc9c0bdca', 'name': 'Ptrsamuelchinedu'},
-    ]
+    # Keys come from the TWITTERAPI_IO_KEYS environment variable.
+    api_keys = load_api_keys()
+    if not api_keys:
+        print(f"\n❌ {NOT_CONFIGURED_MESSAGE}")
+        return
 
     api_pool = TwitterAPIKeyPool(api_keys)
 
