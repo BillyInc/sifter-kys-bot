@@ -1,5 +1,5 @@
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import time
 from typing import List, Dict, Optional
@@ -22,6 +22,8 @@ class TwitterTweetExtractor:
         """
         self.api_pool = api_key_pool
         self.base_url = "https://api.twitterapi.io"
+        # Calls that returned no data, so callers can tell "none" from "failed"
+        self.failed_requests = 0
         
         print(f"[TWEET EXTRACTOR] Initialized with {self.api_pool.get_status()['active_keys']} active API keys")
     
@@ -49,6 +51,7 @@ class TwitterTweetExtractor:
                     print(f"[TWEET EXTRACTOR] ❌ {NOT_CONFIGURED_MESSAGE}")
                 else:
                     print(f"[TWEET EXTRACTOR] ❌ No API keys available")
+                self.failed_requests += 1
                 return None
             
             api_key = key_info['api_key']
@@ -88,12 +91,14 @@ class TwitterTweetExtractor:
                     continue
             
             except requests.exceptions.RequestException as e:
-                print(f"[TWEET EXTRACTOR] ⚠️  Request error: {e}")
+                # Type only: some requests errors quote header values (the key)
+                print(f"[TWEET EXTRACTOR] ⚠️  Request error: {type(e).__name__}")
                 attempts += 1
                 time.sleep(2)
                 continue
         
         print(f"[TWEET EXTRACTOR] ❌ All retry attempts failed for endpoint: {endpoint}")
+        self.failed_requests += 1
         return None
     
     
@@ -122,12 +127,12 @@ class TwitterTweetExtractor:
                 
                 else:
                     # Unix timestamp as string
-                    tweet_time = datetime.fromtimestamp(float(created_at_raw))
+                    tweet_time = datetime.fromtimestamp(float(created_at_raw), tz=timezone.utc).replace(tzinfo=None)
                     return tweet_time
             
             else:
                 # Unix timestamp as integer/float
-                tweet_time = datetime.fromtimestamp(created_at_raw)
+                tweet_time = datetime.fromtimestamp(created_at_raw, tz=timezone.utc).replace(tzinfo=None)
                 return tweet_time
         
         except Exception as e:
@@ -323,6 +328,8 @@ class TwitterTweetExtractor:
             
             if not response or response.get('status') != 'success':
                 print(f"   → Batch {i//100 + 1} failed")
+                if response is not None:  # None is already counted
+                    self.failed_requests += 1
                 continue
             
             users = response.get('users', [])

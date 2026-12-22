@@ -1,5 +1,5 @@
 """Token analysis service - handles pump detection and Twitter caller analysis."""
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 import traceback
 import json
@@ -8,7 +8,8 @@ import os
 import redis as redis_lib
 
 from analyzers import PrecisionRallyDetector, NLPDisambiguator
-from twitter import TwitterTweetExtractor
+from twitter import TwitterTweetExtractor, TwitterAPIKeyPool
+from twitter.api_keys import NOT_CONFIGURED_MESSAGE, TwitterKeysConfigError, load_api_keys
 from config import Config
 
 # ---------------------------------------------------------------------------
@@ -33,7 +34,7 @@ class TokenAnalyzerService:
 
     def __init__(self):
         self.birdeye_api_key = Config.BIRDEYE_API_KEY
-        self.twitter_token = Config.TWITTER_BEARER_TOKEN
+        self._tweet_extractor = None
 
     def analyze_single_token(self, token: dict, idx: int, total: int) -> dict:
         """
@@ -50,8 +51,12 @@ class TokenAnalyzerService:
         settings = token.get('settings', {})
         prefix = f"[{idx}/{total}]"
 
-        # Check Redis cache for previous analysis result (24h TTL)
-        cache_key = f"twitter_callers:{token.get('ticker', token.get('address', ''))}"
+        # Check Redis cache for previous analysis result (24h TTL). Tickers are
+        # not unique, so the key also carries the address and settings.
+        cache_key = (
+            f"twitter_callers:{token.get('ticker', '')}:{token.get('address', '')}:"
+            f"{json.dumps(settings, sort_keys=True)}"
+        )
         try:
             cached = _cache_get(cache_key)
             if cached is not None:
@@ -74,7 +79,7 @@ class TokenAnalyzerService:
                 pair_address=token['pair_address'],
                 chain=token['chain'],
                 launch_timestamp=launch_timestamp,
-                window_type=settings.get('analysis_timeframe', 'first_7d'),
+                window_type=self._timeframe(settings),
                 candle_size=settings.get('candle_size', '5m')
             )
 
@@ -95,22 +100,25 @@ class TokenAnalyzerService:
             print(f"{prefix} Found {len(rallies)} pump(s)")
 
             # Get Twitter callers
-            top_accounts, all_account_data = self._get_twitter_callers(
+            top_accounts, all_account_data, caller_problem = self._get_twitter_callers(
                 token, rallies, settings, prefix
             )
 
             print(f"{prefix} Analysis complete")
+            pump_info = f"{len(rallies)} pump(s) detected"
+            if caller_problem:
+                pump_info += f"; {caller_problem}"
             result = self._success_result(
-                token, rally_details, top_accounts,
-                f"{len(rallies)} pump(s) detected",
-                all_account_data
+                token, rally_details, top_accounts, pump_info, all_account_data
             )
 
-            # Cache result for 24 hours
-            try:
-                _cache_set(cache_key, result, 86400)
-            except Exception:
-                pass  # Redis unavailable — skip caching
+            # Cache result for 24 hours. Never cache missing or partial caller
+            # data: it would hide callers after the cause is fixed.
+            if not caller_problem:
+                try:
+                    _cache_set(cache_key, result, 86400)
+                except Exception:
+                    pass  # Redis unavailable — skip caching
 
             return result
 
@@ -123,10 +131,28 @@ class TokenAnalyzerService:
         self, detector, token: dict, settings: dict, prefix: str
     ) -> Optional[int]:
         """Get token launch timestamp if needed for first_X analysis windows."""
-        if settings.get('analysis_timeframe', '').startswith('first_'):
+        if self._timeframe(settings).startswith('first_'):
             print(f"{prefix} Fetching launch time...")
             return detector.get_token_launch_time(token['address'])
         return None
+
+    @staticmethod
+    def _timeframe(settings: dict) -> str:
+        return settings.get('analysis_timeframe', 'first_7d')
+
+    def _get_tweet_extractor(self, prefix: str) -> Optional[TwitterTweetExtractor]:
+        """Build (once) the extractor from TWITTERAPI_IO_KEYS, or return None."""
+        if self._tweet_extractor is None:
+            try:
+                keys = load_api_keys()
+            except TwitterKeysConfigError as e:
+                print(f"{prefix} Skipping caller analysis: {e}")
+                return None
+            if not keys:
+                print(f"{prefix} Skipping caller analysis. {NOT_CONFIGURED_MESSAGE}")
+                return None
+            self._tweet_extractor = TwitterTweetExtractor(TwitterAPIKeyPool(keys))
+        return self._tweet_extractor
 
     def _format_rally_details(self, rallies: list, ohlcv_data: list) -> list:
         """Format rally data into response structure."""
@@ -177,20 +203,21 @@ class TokenAnalyzerService:
 
     def _get_twitter_callers(
         self, token: dict, rallies: list, settings: dict, prefix: str
-    ) -> tuple[list, dict]:
+    ) -> tuple[list, dict, Optional[str]]:
         """
         Get Twitter accounts that called the pump.
 
         Returns:
-            Tuple of (top_accounts list, all_account_data dict for cross-token tracking)
+            Tuple of (top_accounts list, all_account_data dict for cross-token
+            tracking, problem description or None if the search completed)
         """
-        if not Config.is_twitter_configured():
-            print(f"{prefix} Twitter API not configured - skipping caller analysis")
-            return [], {}
+        tweet_extractor = self._get_tweet_extractor(prefix)
+        if tweet_extractor is None:
+            return [], {}, 'Twitter caller analysis not configured'
 
         try:
             print(f"{prefix} Searching Twitter for callers...")
-            tweet_extractor = TwitterTweetExtractor(bearer_token=self.twitter_token)
+            failures_before = tweet_extractor.failed_requests
             nlp_scorer = NLPDisambiguator({
                 'ticker': token['ticker'],
                 'name': token['name'],
@@ -201,7 +228,10 @@ class TokenAnalyzerService:
             # Collect tweets for each rally
             rally_results = []
             for rally_idx, rally in enumerate(rallies, 1):
-                rally_start = datetime.fromtimestamp(rally['window'][0]['unix_time'])
+                # Naive UTC, matching the tweet timestamps and search operators
+                rally_start = datetime.fromtimestamp(
+                    rally['window'][0]['unix_time'], tz=timezone.utc
+                ).replace(tzinfo=None)
                 print(f"{prefix}   Pump {rally_idx}/{len(rallies)}: Searching tweets...")
 
                 tweets = tweet_extractor.search_tweets_for_rally(
@@ -238,11 +268,14 @@ class TokenAnalyzerService:
                         account.update(user_info[account['author_id']])
 
             print(f"{prefix} Found {len(top_accounts)} top callers")
-            return top_accounts, all_account_data
+            problem = None
+            if tweet_extractor.failed_requests > failures_before:
+                problem = 'Twitter caller search incomplete'
+            return top_accounts, all_account_data, problem
 
         except Exception as e:
             print(f"{prefix} Twitter API error: {str(e)}")
-            return [], {}
+            return [], {}, 'Twitter caller search failed'
 
     def _aggregate_account_stats(self, rally_results: list) -> dict:
         """Aggregate statistics for each Twitter account across rallies."""
@@ -251,6 +284,8 @@ class TokenAnalyzerService:
         for result in rally_results:
             for scored_tweet in result['scored_tweets']:
                 tweet = scored_tweet['tweet']
+                if not tweet['author_id']:
+                    continue  # no author, so there is no caller to report
                 author_id = str(tweet['author_id'])
 
                 if author_id not in account_stats:
