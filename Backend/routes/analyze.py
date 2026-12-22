@@ -1,6 +1,7 @@
 """Token analysis routes."""
 from flask import Blueprint, request, jsonify
 
+from auth import require_auth
 from services.token_analyzer import TokenAnalyzerService
 from config import Config
 
@@ -8,6 +9,7 @@ analyze_bp = Blueprint('analyze', __name__, url_prefix='/api')
 
 
 @analyze_bp.route('/analyze', methods=['POST'])
+@require_auth
 def analyze_tokens():
     """
     Analyze multiple tokens for pump patterns and Twitter callers.
@@ -20,6 +22,13 @@ def analyze_tokens():
         return jsonify({'error': 'tokens array required'}), 400
 
     tokens = data['tokens']
+
+    if not isinstance(tokens, list):
+        return jsonify({'error': 'tokens array required'}), 400
+    if len(tokens) > Config.ANALYZE_MAX_TOKENS:
+        return jsonify({
+            'error': f'at most {Config.ANALYZE_MAX_TOKENS} tokens per request'
+        }), 400
 
     print(f"\n{'='*100}")
     print(f"MULTI-TOKEN ANALYSIS: {len(tokens)} tokens")

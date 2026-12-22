@@ -4,6 +4,7 @@ from typing import Optional
 import traceback
 import json
 import os
+import time
 
 import redis as redis_lib
 
@@ -35,6 +36,8 @@ class TokenAnalyzerService:
     def __init__(self):
         self.birdeye_api_key = Config.BIRDEYE_API_KEY
         self._tweet_extractor = None
+        # One service instance serves one request, so these limits are per request
+        self.deadline = time.monotonic() + Config.ANALYZE_TIME_BUDGET_SECONDS
 
     def analyze_single_token(self, token: dict, idx: int, total: int) -> dict:
         """
@@ -53,17 +56,23 @@ class TokenAnalyzerService:
 
         # Check Redis cache for previous analysis result (24h TTL). Tickers are
         # not unique, so the key also carries the address and settings.
-        cache_key = (
-            f"twitter_callers:{token.get('ticker', '')}:{token.get('address', '')}:"
-            f"{json.dumps(settings, sort_keys=True)}"
-        )
+        identity = [token.get(field) for field in
+                    ('ticker', 'name', 'address', 'pair_address', 'chain')]
+        cache_key = f"twitter_callers:{json.dumps([identity, settings], sort_keys=True)}"
         try:
             cached = _cache_get(cache_key)
             if cached is not None:
                 print(f"{prefix} Cache hit for {cache_key}")
-                return cached
+                # Echo this request's token, not the one that filled the cache
+                return {**cached, 'token': token}
         except Exception:
             pass  # Redis unavailable — proceed without cache
+
+        if time.monotonic() >= self.deadline:
+            print(f"{prefix} Request time limit reached - token not analyzed")
+            return self._error_result(
+                token, 'Request time limit reached before this token was analyzed'
+            )
 
         try:
             detector = PrecisionRallyDetector(birdeye_api_key=self.birdeye_api_key)
@@ -100,12 +109,23 @@ class TokenAnalyzerService:
             print(f"{prefix} Found {len(rallies)} pump(s)")
 
             # Get Twitter callers
+            # Search the largest pumps only, in the order they happened
+            searched = sorted(
+                sorted(rallies, key=lambda r: r['peak_gain'], reverse=True)
+                [:Config.ANALYZE_MAX_RALLIES_PER_TOKEN],
+                key=lambda r: r['window'][0]['unix_time']
+            )
             top_accounts, all_account_data, caller_problem = self._get_twitter_callers(
-                token, rallies, settings, prefix
+                token, searched, settings, prefix
             )
 
             print(f"{prefix} Analysis complete")
             pump_info = f"{len(rallies)} pump(s) detected"
+            if len(searched) < len(rallies) and self._tweet_extractor:
+                pump_info += (
+                    f"; Twitter search limited to the {len(searched)} largest "
+                    f"of {len(rallies)} pumps"
+                )
             if caller_problem:
                 pump_info += f"; {caller_problem}"
             result = self._success_result(
@@ -151,7 +171,11 @@ class TokenAnalyzerService:
             if not keys:
                 print(f"{prefix} Skipping caller analysis. {NOT_CONFIGURED_MESSAGE}")
                 return None
-            self._tweet_extractor = TwitterTweetExtractor(TwitterAPIKeyPool(keys))
+            self._tweet_extractor = TwitterTweetExtractor(
+                TwitterAPIKeyPool(keys),
+                max_calls=Config.ANALYZE_MAX_TWITTER_CALLS,
+                deadline=self.deadline,
+            )
         return self._tweet_extractor
 
     def _format_rally_details(self, rallies: list, ohlcv_data: list) -> list:
@@ -271,6 +295,8 @@ class TokenAnalyzerService:
             problem = None
             if tweet_extractor.failed_requests > failures_before:
                 problem = 'Twitter caller search incomplete'
+                if tweet_extractor.limit_reached:
+                    problem = f'partial caller results: {tweet_extractor.limit_reached} reached'
             return top_accounts, all_account_data, problem
 
         except Exception as e:

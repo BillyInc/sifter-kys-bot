@@ -13,17 +13,28 @@ class TwitterTweetExtractor:
     Fixed version with proper time filtering and query structure
     """
     
-    def __init__(self, api_key_pool: TwitterAPIKeyPool):
+    def __init__(
+        self,
+        api_key_pool: TwitterAPIKeyPool,
+        max_calls: Optional[int] = None,
+        deadline: Optional[float] = None,
+    ):
         """
         Initialize with API key pool
         
         Args:
             api_key_pool: TwitterAPIKeyPool instance managing multiple keys
+            max_calls: Ceiling on HTTP calls, retries included (None: no ceiling)
+            deadline: time.monotonic() value after which no call is started
         """
         self.api_pool = api_key_pool
         self.base_url = "https://api.twitterapi.io"
         # Calls that returned no data, so callers can tell "none" from "failed"
         self.failed_requests = 0
+        self.max_calls = max_calls
+        self.deadline = deadline
+        self.calls_made = 0
+        self.limit_reached = None  # why a call was refused, if one was
         
         print(f"[TWEET EXTRACTOR] Initialized with {self.api_pool.get_status()['active_keys']} active API keys")
     
@@ -43,6 +54,18 @@ class TwitterTweetExtractor:
         attempts = 0
         
         while attempts < max_retries:
+            timeout = 30
+            if self.max_calls is not None and self.calls_made >= self.max_calls:
+                self.limit_reached = 'Twitter call limit'
+            elif self.deadline is not None:
+                timeout = min(timeout, self.deadline - time.monotonic())
+                if timeout <= 0:
+                    self.limit_reached = 'request time limit'
+            if self.limit_reached:
+                print(f"[TWEET EXTRACTOR] Stopping: {self.limit_reached} reached")
+                self.failed_requests += 1
+                return None
+
             # Get next available key
             key_info = self.api_pool.get_next_key()
             
@@ -61,8 +84,9 @@ class TwitterTweetExtractor:
             url = f"{self.base_url}{endpoint}"
             headers = {'x-api-key': api_key}
             
+            self.calls_made += 1
             try:
-                response = requests.get(url, headers=headers, params=params, timeout=30)
+                response = requests.get(url, headers=headers, params=params, timeout=timeout)
                 
                 # Handle different response codes
                 if response.status_code == 200:
