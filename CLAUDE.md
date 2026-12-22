@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+**Secrets:** follow 'Handling secrets' in [AGENTS.md](AGENTS.md) before writing, committing or sharing anything.
+
 ## Project Overview
 
 Sifter KYS is a full-stack Solana token analytics platform featuring Twitter caller analysis, professional wallet pump detection, real-time wallet activity monitoring, Telegram alerts, referral/points gamification, and Elite 100 leaderboards.
