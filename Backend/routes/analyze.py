@@ -25,6 +25,8 @@ def analyze_tokens():
 
     if not isinstance(tokens, list):
         return jsonify({'error': 'tokens array required'}), 400
+    if not all(isinstance(t, dict) and 'ticker' in t and 'name' in t for t in tokens):
+        return jsonify({'error': 'each token needs a ticker and a name'}), 400
     if len(tokens) > Config.ANALYZE_MAX_TOKENS:
         return jsonify({
             'error': f'at most {Config.ANALYZE_MAX_TOKENS} tokens per request'

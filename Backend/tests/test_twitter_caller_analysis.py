@@ -1,5 +1,8 @@
 """Caller analysis end to end with HTTP and Redis faked. All keys are fake."""
 import json
+import os
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -10,6 +13,8 @@ from auth import AuthUser
 from config import Config
 from services import token_analyzer
 from twitter.api_keys import ENV_VAR
+from twitter.tweet_extractor import TwitterTweetExtractor
+from twitter.twitter_api_pool import TwitterAPIKeyPool
 
 T0 = 1_750_000_000
 
@@ -158,6 +163,10 @@ def test_timing_does_not_depend_on_server_timezone(monkeypatch, http):
         monkeypatch.undo()
         time.tzset()
     assert result["top_accounts"][0]["avg_timing"] == -10.0
+    # The rally starts 35 minutes after launch, so its window opens at launch
+    launch = datetime.fromtimestamp(T0, tz=timezone.utc)
+    since = launch.strftime("since:%Y-%m-%d_%H:%M:%S_UTC")
+    assert since in _twitter_calls(http)[0][2]["query"]
 
 
 def test_route_returns_callers(monkeypatch, http, client, login):
@@ -373,3 +382,261 @@ def test_cap_env_parsing(monkeypatch, raw, expected):
     else:
         monkeypatch.setenv("FAKE_CAP", raw)
     assert _positive_int_env("FAKE_CAP", 3) == expected
+
+
+# -- Birdeye requests and the launch window ----------------------------------
+
+def _birdeye(http, part):
+    return [c for c in http["calls"] if part in c[0]]
+
+
+def test_default_timeframe_analyzes_the_week_after_launch(monkeypatch, http):
+    _set_keys(monkeypatch)
+
+    _analyze()
+
+    [launch] = _birdeye(http, "token_creation_info")
+    assert launch[2] == {"address": "FakeAddress"}
+    [(_, headers, params)] = _birdeye(http, "ohlcv")
+    assert params == {
+        "address": "FakePairAddress", "type": "5m",
+        "time_from": T0, "time_to": T0 + 7 * 86400,
+    }
+    assert headers["x-chain"] == "solana"
+
+
+def test_relative_window_candle_size_and_usd_volume(monkeypatch, http):
+    _set_keys(monkeypatch)
+    monkeypatch.setattr(time, "time", lambda: T0 + 10_000.0)
+
+    result = _analyze({**TOKEN, "settings": {
+        "analysis_timeframe": "last_24h", "candle_size": "1h",
+    }})
+
+    assert _birdeye(http, "token_creation_info") == []
+    params = _birdeye(http, "ohlcv")[0][2]
+    assert params["type"] == "1H"
+    assert params["time_to"] - params["time_from"] == 86400
+    # v_usd is token volume times close price
+    volume = result["rally_details"][0]["volume_data"]
+    assert volume["peak_volume"] == pytest.approx(10_000 * 1.65)
+
+
+def test_failed_launch_lookup_is_said_and_not_cached(monkeypatch, http):
+    _set_keys(monkeypatch)
+    fake_get = requests.get
+
+    def no_launch(url, **kwargs):
+        if "token_creation_info" in url:
+            return _Response({"success": False})
+        return fake_get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", no_launch)
+
+    result = _analyze()
+
+    assert "launch time unavailable" in result["pump_info"]
+    assert http["redis"].data == {}
+
+
+# -- Cache -------------------------------------------------------------------
+
+@pytest.mark.parametrize("change", [
+    {"name": "Other"}, {"pair_address": "Other"}, {"chain": "base"},
+    {"address": "Other"}, {"ticker": "OTHER"}, {"settings": {"t_minus": 20}},
+])
+def test_cache_key_covers_what_changes_the_answer(monkeypatch, http, change):
+    _set_keys(monkeypatch)
+    _analyze()
+
+    _analyze({**TOKEN, **change})
+
+    assert len(http["redis"].data) == 2
+
+
+def test_capped_result_is_still_cached(monkeypatch, http):
+    _set_keys(monkeypatch)
+    http["candles"] = _many_pumps(4)
+    _analyze()
+    calls = len(http["calls"])
+
+    again = _analyze()
+
+    assert "limited to the 2 largest" in again["pump_info"]
+    assert len(http["calls"]) == calls
+
+
+# -- Odd or failing Twitter responses -----------------------------------------
+
+def _override(monkeypatch, part, make_response):
+    fake_get = requests.get
+    seen = []
+
+    def get(url, **kwargs):
+        response = fake_get(url, **kwargs)
+        if part not in url:
+            return response
+        seen.append(url)
+        return make_response(response)
+
+    monkeypatch.setattr(requests, "get", get)
+    return seen
+
+
+@pytest.mark.parametrize("author", ["missing", None, {}])
+def test_authorless_tweets_are_skipped_not_fatal(monkeypatch, http, author):
+    _set_keys(monkeypatch)
+
+    def add_authorless(response):
+        tweet = {**response.json()["tweets"][0], "id": "t2", "author": author}
+        if author == "missing":
+            del tweet["author"]
+        return _Response({"tweets": [tweet, *response.json()["tweets"]]})
+
+    _override(monkeypatch, "advanced_search", add_authorless)
+
+    result = _analyze()
+
+    assert [a["author_id"] for a in result["top_accounts"]] == ["111"]
+    assert result["pump_info"] == "1 pump(s) detected"
+
+
+@pytest.mark.parametrize("part, body", [
+    ("advanced_search", {"status": "error", "msg": "no credits"}),
+    ("advanced_search", {"status": "error", "tweets": []}),
+    ("advanced_search", {"tweets": None}),
+    ("advanced_search", {}),
+    ("batch_info_by_ids", {"status": "error"}),
+    ("batch_info_by_ids", {"status": "success", "users": None}),
+])
+def test_error_bodies_are_failures_and_not_cached(monkeypatch, http, part, body):
+    _set_keys(monkeypatch)
+    _override(monkeypatch, part, lambda response: _Response(body))
+
+    result = _analyze()
+
+    assert result["pump_info"].endswith("Twitter caller search incomplete")
+    assert http["redis"].data == {}
+
+
+@pytest.mark.parametrize("part", ["advanced_search", "batch_info_by_ids"])
+def test_call_that_fails_every_retry_is_counted(monkeypatch, http, part):
+    _set_keys(monkeypatch)
+    seen = _override(monkeypatch, part, lambda response: _Response({}, 500))
+
+    result = _analyze()
+
+    assert len(seen) == (15 if part == "advanced_search" else 3)
+    assert result["pump_info"].endswith("Twitter caller search incomplete")
+    assert http["redis"].data == {}
+
+
+@pytest.mark.parametrize("created", [T0, str(T0)])
+def test_unix_timestamps_are_utc(monkeypatch, created):
+    extractor = TwitterTweetExtractor(TwitterAPIKeyPool([]))
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    time.tzset()
+    try:
+        parsed = extractor._parse_tweet_timestamp(created)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert parsed == datetime(2025, 6, 15, 15, 6, 40)
+
+
+# -- Secrets -------------------------------------------------------------------
+
+SECRET = "fake-secret-key"
+
+
+@pytest.mark.parametrize("part, error", [
+    ("token_creation_info", requests.exceptions.InvalidHeader(SECRET)),
+    ("token_creation_info", RuntimeError(SECRET)),
+    ("ohlcv", requests.exceptions.InvalidHeader(SECRET)),
+    ("ohlcv", RuntimeError(SECRET)),
+    ("advanced_search", requests.exceptions.InvalidHeader(SECRET)),
+    ("advanced_search", RuntimeError(SECRET)),
+    ("ohlcv", _Response({"success": False, "message": SECRET})),
+    ("advanced_search", _Response({"status": "error", "msg": SECRET})),
+    ("advanced_search", _Response({}, 500)),
+])
+def test_exception_and_error_text_is_never_logged_or_returned(
+    monkeypatch, http, capsys, part, error
+):
+    _set_keys(monkeypatch)
+
+    def fail(response):
+        if isinstance(error, Exception):
+            raise error
+        error.text = SECRET
+        return error
+
+    _override(monkeypatch, part, fail)
+
+    result = _analyze()
+
+    output = capsys.readouterr()
+    assert SECRET not in output.out + output.err
+    assert SECRET not in json.dumps(result)
+
+
+def test_birdeye_key_is_stripped():
+    out = subprocess.run(
+        [sys.executable, "-c", "from config import Config; print(repr(Config.BIRDEYE_API_KEY))"],
+        env={**os.environ, "BIRDEYE_API_KEY": " fake-key\r\n"},
+        capture_output=True, text=True, check=True,
+    )
+    assert out.stdout.strip().endswith("'fake-key'")
+
+
+# -- Wall clock ----------------------------------------------------------------
+
+@pytest.mark.parametrize("hung", ["", "birdeye", "twitterapi"])
+def test_request_stays_under_50_seconds_when_calls_hang(monkeypatch, http, hung):
+    _set_keys(monkeypatch)
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    fake_get = requests.get
+
+    def timed_get(url, **kwargs):
+        if hung and hung not in url:
+            now[0] += 1
+            return fake_get(url, **kwargs)
+        now[0] += kwargs["timeout"]
+        raise requests.exceptions.Timeout()
+
+    monkeypatch.setattr(requests, "get", timed_get)
+    service = token_analyzer.TokenAnalyzerService()
+
+    for i in range(3):
+        service.analyze_single_token({**TOKEN, "address": f"A{i}"}, i + 1, 3)
+
+    assert now[0] < 50
+    assert http["redis"].data == {}
+
+
+# -- Request validation and limits ---------------------------------------------
+
+@pytest.mark.parametrize("tokens", [
+    "abc", {"ticker": "A"}, 5, ["abc"], [TOKEN, {"ticker": "A"}],
+])
+def test_malformed_tokens_rejected_before_any_call(monkeypatch, http, client, login, tokens):
+    _set_keys(monkeypatch)
+
+    response = _post(client, tokens, login("a"))
+
+    assert response.status_code == 400
+    assert "error" in response.get_json()
+    assert http["calls"] == []
+
+
+def test_unauthenticated_requests_do_not_use_a_users_allowance(monkeypatch, login):
+    monkeypatch.setattr(Config, "RATELIMIT_STORAGE_URI", "memory://")
+    client = _fresh_app(monkeypatch).test_client()
+    forged = {"Authorization": "Bearer bad", "X-Forwarded-For": "203.0.113.9"}
+
+    anonymous = [_post(client, [], forged).status_code for _ in range(8)]
+
+    assert anonymous == [401] * 5 + [429] * 3
+    assert [_post(client, [], login("a")).status_code for _ in range(5)] == [400] * 5

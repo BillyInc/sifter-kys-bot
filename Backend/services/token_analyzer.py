@@ -68,11 +68,8 @@ class TokenAnalyzerService:
         except Exception:
             pass  # Redis unavailable — proceed without cache
 
-        if time.monotonic() >= self.deadline:
-            print(f"{prefix} Request time limit reached - token not analyzed")
-            return self._error_result(
-                token, 'Request time limit reached before this token was analyzed'
-            )
+        if self._remaining() <= 0:
+            return self._time_limit_result(token, prefix)
 
         try:
             detector = PrecisionRallyDetector(birdeye_api_key=self.birdeye_api_key)
@@ -81,6 +78,12 @@ class TokenAnalyzerService:
             launch_timestamp = self._get_launch_timestamp(
                 detector, token, settings, prefix
             )
+            launch_problem = None
+            if self._timeframe(settings).startswith('first_') and not launch_timestamp:
+                launch_problem = 'launch time unavailable, analyzed the most recent period instead'
+
+            if self._remaining() <= 0:
+                return self._time_limit_result(token, prefix)
 
             # Get OHLCV data
             print(f"{prefix} Fetching price data...")
@@ -89,10 +92,13 @@ class TokenAnalyzerService:
                 chain=token['chain'],
                 launch_timestamp=launch_timestamp,
                 window_type=self._timeframe(settings),
-                candle_size=settings.get('candle_size', '5m')
+                candle_size=settings.get('candle_size', '5m'),
+                timeout=min(15, max(self._remaining(), 1))
             )
 
             if not ohlcv_data:
+                if self._remaining() <= 0:
+                    return self._time_limit_result(token, prefix)
                 print(f"{prefix} No price data available")
                 return self._error_result(token, 'No price data available')
 
@@ -102,7 +108,10 @@ class TokenAnalyzerService:
 
             if not rallies:
                 print(f"{prefix} Analysis complete - No pumps detected")
-                return self._success_result(token, [], [], 'No significant pumps detected')
+                pump_info = 'No significant pumps detected'
+                if launch_problem:
+                    pump_info += f"; {launch_problem}"
+                return self._success_result(token, [], [], pump_info)
 
             # Format rally details
             rally_details = self._format_rally_details(rallies, ohlcv_data)
@@ -126,15 +135,16 @@ class TokenAnalyzerService:
                     f"; Twitter search limited to the {len(searched)} largest "
                     f"of {len(rallies)} pumps"
                 )
-            if caller_problem:
-                pump_info += f"; {caller_problem}"
+            for problem in (launch_problem, caller_problem):
+                if problem:
+                    pump_info += f"; {problem}"
             result = self._success_result(
                 token, rally_details, top_accounts, pump_info, all_account_data
             )
 
-            # Cache result for 24 hours. Never cache missing or partial caller
-            # data: it would hide callers after the cause is fixed.
-            if not caller_problem:
+            # Cache result for 24 hours. Never cache missing, partial or
+            # fallback data: it would outlast the cause.
+            if not caller_problem and not launch_problem:
                 try:
                     _cache_set(cache_key, result, 86400)
                 except Exception:
@@ -143,9 +153,10 @@ class TokenAnalyzerService:
             return result
 
         except Exception as e:
-            print(f"{prefix} Error: {str(e)}")
-            print(traceback.format_exc())
-            return self._error_result(token, str(e))
+            # No exception text in logs or results: it can quote an API key
+            print(f"{prefix} Error: {type(e).__name__}")
+            print(''.join(traceback.format_tb(e.__traceback__)))
+            return self._error_result(token, 'Analysis failed')
 
     def _get_launch_timestamp(
         self, detector, token: dict, settings: dict, prefix: str
@@ -153,8 +164,20 @@ class TokenAnalyzerService:
         """Get token launch timestamp if needed for first_X analysis windows."""
         if self._timeframe(settings).startswith('first_'):
             print(f"{prefix} Fetching launch time...")
-            return detector.get_token_launch_time(token['address'])
+            return detector.get_token_launch_time(
+                token['address'], timeout=min(15, max(self._remaining(), 1))
+            )
         return None
+
+    def _remaining(self) -> float:
+        """Seconds left in this request's time budget."""
+        return self.deadline - time.monotonic()
+
+    def _time_limit_result(self, token: dict, prefix: str) -> dict:
+        print(f"{prefix} Request time limit reached - token not analyzed")
+        return self._error_result(
+            token, 'Request time limit reached before this token was analyzed'
+        )
 
     @staticmethod
     def _timeframe(settings: dict) -> str:
@@ -300,7 +323,7 @@ class TokenAnalyzerService:
             return top_accounts, all_account_data, problem
 
         except Exception as e:
-            print(f"{prefix} Twitter API error: {str(e)}")
+            print(f"{prefix} Twitter API error: {type(e).__name__}")
             return [], {}, 'Twitter caller search failed'
 
     def _aggregate_account_stats(self, rally_results: list) -> dict:

@@ -176,7 +176,7 @@ class PrecisionRallyDetector:
             data = response.json()
             
             if not data.get('success'):
-                print(f"❌ Birdeye API error: {data}")
+                print("❌ Birdeye API returned an unsuccessful response")
                 return None
             
             items = data.get('data', {}).get('items', [])
@@ -191,7 +191,7 @@ class PrecisionRallyDetector:
             return self._normalize_candles(items)
             
         except requests.exceptions.RequestException as e:
-            print(f"❌ Error fetching OHLCV data: {e}")
+            print(f"❌ Error fetching OHLCV data: {type(e).__name__}")
             return None
     
     @staticmethod
@@ -207,7 +207,7 @@ class PrecisionRallyDetector:
             'v_usd': item.get('v', 0) * item.get('c', 0)  # Approximate USD volume
         } for item in items]
     
-    def get_token_launch_time(self, token_address):
+    def get_token_launch_time(self, token_address, timeout=15):
         """Get token creation timestamp from Birdeye"""
         print(f"\n[LAUNCH] Fetching token creation time...")
         
@@ -220,7 +220,7 @@ class PrecisionRallyDetector:
         }
         
         try:
-            response = requests.get(url, params=params, headers=headers, timeout=15)
+            response = requests.get(url, params=params, headers=headers, timeout=timeout)
             response.raise_for_status()
             data = response.json()
             
@@ -236,7 +236,7 @@ class PrecisionRallyDetector:
             return None
             
         except Exception as e:
-            print(f"❌ Error fetching launch time: {e}")
+            print(f"❌ Error fetching launch time: {type(e).__name__}")
             return None
     
     def calculate_launch_window(self, launch_timestamp, window_type):
@@ -280,7 +280,7 @@ class PrecisionRallyDetector:
             return (launch_time, launch_time + 7 * 24 * 60 * 60)
     
     def get_ohlcv_data_with_launch(self, pair_address, chain, launch_timestamp=None, 
-                                    window_type='first_7d', candle_size='5m'):
+                                    window_type='first_7d', candle_size='5m', timeout=15):
         """
         COMPLETE VERSION: Fetch OHLCV data with support for:
         - Launch-anchored windows (first_5m, first_24h, etc.)
@@ -338,12 +338,12 @@ class PrecisionRallyDetector:
         }
         
         try:
-            response = requests.get(self.birdeye_url, params=params, headers=headers, timeout=15)
+            response = requests.get(self.birdeye_url, params=params, headers=headers, timeout=timeout)
             response.raise_for_status()
             data = response.json()
             
             if not data.get('success'):
-                print(f"❌ Birdeye API error: {data}")
+                print("❌ Birdeye API returned an unsuccessful response")
                 return None
             
             items = data.get('data', {}).get('items', [])
@@ -358,7 +358,7 @@ class PrecisionRallyDetector:
             return self._normalize_candles(items)
             
         except requests.exceptions.RequestException as e:
-            print(f"❌ Error fetching OHLCV data: {e}")
+            print(f"❌ Error fetching OHLCV data: {type(e).__name__}")
             return None
     
     def get_volume_baseline(self, ohlcv_data, current_idx, lookback=15):

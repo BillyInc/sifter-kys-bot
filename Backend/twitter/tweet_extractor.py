@@ -109,7 +109,7 @@ class TwitterTweetExtractor:
                 
                 else:
                     # Other error
-                    print(f"[TWEET EXTRACTOR] ⚠️  HTTP {response.status_code}: {response.text[:100]}")
+                    print(f"[TWEET EXTRACTOR] ⚠️  HTTP {response.status_code}")
                     attempts += 1
                     time.sleep(2)
                     continue
@@ -256,15 +256,19 @@ class TwitterTweetExtractor:
             if response:
                 print(f"   [DEBUG] Response keys: {list(response.keys())}")
             
-            if not response:
+            if response is None:
                 print(f"   → No response from API\n")
                 continue
             
-            tweets = response.get('tweets', [])
+            tweets = response.get('tweets')
+            
+            # HTTP 200 can still carry an error: that is not "no tweets"
+            if response.get('status') == 'error' or not isinstance(tweets, list):
+                self.failed_requests += 1
+                print(f"   → API returned an error response\n")
+                continue
             
             if not tweets:
-                if response:
-                    print(f"   [DEBUG] Full response: {response}")
                 print(f"   → No tweets found\n")
                 continue
             
@@ -293,8 +297,8 @@ class TwitterTweetExtractor:
                     'id': tweet.get('id'),
                     'text': tweet.get('text', ''),
                     'created_at': tweet_time,
-                    'author_id': tweet.get('author', {}).get('id'),
-                    'author_username': tweet.get('author', {}).get('userName'),
+                    'author_id': (tweet.get('author') or {}).get('id'),
+                    'author_username': (tweet.get('author') or {}).get('userName'),
                     'likes': tweet.get('likeCount', 0),
                     'retweets': tweet.get('retweetCount', 0),
                     'replies': tweet.get('replyCount', 0),
@@ -350,13 +354,14 @@ class TwitterTweetExtractor:
             
             response = self._make_request('/twitter/user/batch_info_by_ids', params)
             
-            if not response or response.get('status') != 'success':
+            if (not response or response.get('status') != 'success'
+                    or not isinstance(response.get('users'), list)):
                 print(f"   → Batch {i//100 + 1} failed")
                 if response is not None:  # None is already counted
                     self.failed_requests += 1
                 continue
             
-            users = response.get('users', [])
+            users = response['users']
             
             for user in users:
                 user_id = str(user.get('id'))

@@ -230,11 +230,15 @@ VITE_WALLETCONNECT_PROJECT_ID=
 
 ## Rate Limiting
 
-Configured in `Backend/config.py` (currently disabled in production):
-- `/api/analyze`: 5/hour, 20/day
-- `/api/wallets`: 5/hour
-- `/api/watchlist` (writes): 30/hour
-- Default: 50/hour, 200/day
+Enabled in `Backend/app.py`; values in `Backend/config.py`:
+- `/api/analyze`: 5/hour, 20/day per logged-in user
+- `/api/watchlist`: 1000/hour
+- Default: 1000/hour, 10000/day
+
+Only the analyze limit is keyed by user. The others are keyed by remote address,
+which is shared by everyone behind the reverse proxy.
+
+`/api/analyze` also has per-request cost caps (`ANALYZE_*` in `config.py`).
 
 ## Skills
 

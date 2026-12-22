@@ -25,7 +25,7 @@ class Config:
 
     # API Keys
     TWITTER_BEARER_TOKEN = os.environ.get('TWITTER_BEARER_TOKEN', '')
-    BIRDEYE_API_KEY = os.environ.get('BIRDEYE_API_KEY', '')
+    BIRDEYE_API_KEY = os.environ.get('BIRDEYE_API_KEY', '').strip()
     SOLANATRACKER_API_KEY = os.environ.get('SOLANATRACKER_API_KEY', '')
     HELIUS_API_KEY = os.environ.get("HELIUS_API_KEY", "")
     HELIUS_WEBHOOK_SECRET = os.environ.get("HELIUS_WEBHOOK_SECRET", "")
