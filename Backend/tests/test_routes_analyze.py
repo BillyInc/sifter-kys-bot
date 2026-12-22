@@ -4,6 +4,16 @@ import pytest
 import json
 from unittest.mock import patch, MagicMock
 
+from auth import AuthUser
+
+
+@pytest.fixture(autouse=True)
+def logged_in(client):
+    """/api/analyze needs a login; accept a fake token."""
+    client.environ_base["HTTP_AUTHORIZATION"] = "Bearer fake-token"
+    with patch("auth.AuthService.verify_token", return_value=AuthUser("test-user")):
+        yield
+
 
 # ===========================================================================
 # POST /api/analyze

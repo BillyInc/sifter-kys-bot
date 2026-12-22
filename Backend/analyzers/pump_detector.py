@@ -176,7 +176,7 @@ class PrecisionRallyDetector:
             data = response.json()
             
             if not data.get('success'):
-                print(f"❌ Birdeye API error: {data}")
+                print("❌ Birdeye API returned an unsuccessful response")
                 return None
             
             items = data.get('data', {}).get('items', [])
@@ -188,23 +188,177 @@ class PrecisionRallyDetector:
             print(f"✓ Retrieved {len(items)} {candle_size} candles")
             print(f"✓ Time range: {datetime.fromtimestamp(items[0]['unix_time'])} to {datetime.fromtimestamp(items[-1]['unix_time'])}")
             
-            # Normalize field names (v3 API already has correct format)
-            normalized_items = []
-            for item in items:
-                normalized_items.append({
-                    'unix_time': item.get('unix_time', 0),
-                    'o': item.get('o', 0),
-                    'h': item.get('h', 0),
-                    'l': item.get('l', 0),
-                    'c': item.get('c', 0),
-                    'v': item.get('v', 0),
-                    'v_usd': item.get('v', 0) * item.get('c', 0)  # Approximate USD volume
-                })
-            
-            return normalized_items
+            return self._normalize_candles(items)
             
         except requests.exceptions.RequestException as e:
-            print(f"❌ Error fetching OHLCV data: {e}")
+            print(f"❌ Error fetching OHLCV data: {type(e).__name__}")
+            return None
+    
+    @staticmethod
+    def _normalize_candles(items):
+        """Map Birdeye candles to the fields rally detection reads"""
+        return [{
+            'unix_time': item.get('unix_time', 0),
+            'o': item.get('o', 0),
+            'h': item.get('h', 0),
+            'l': item.get('l', 0),
+            'c': item.get('c', 0),
+            'v': item.get('v', 0),
+            'v_usd': item.get('v', 0) * item.get('c', 0)  # Approximate USD volume
+        } for item in items]
+    
+    def get_token_launch_time(self, token_address, timeout=15):
+        """Get token creation timestamp from Birdeye"""
+        print(f"\n[LAUNCH] Fetching token creation time...")
+        
+        url = f"https://public-api.birdeye.so/defi/token_creation_info"
+        
+        params = {'address': token_address}
+        headers = {
+            'accept': 'application/json',
+            'X-API-KEY': self.birdeye_api_key
+        }
+        
+        try:
+            response = requests.get(url, params=params, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+            
+            if data.get('success') and data.get('data'):
+                launch_time = data['data'].get('blockUnixTime')
+                
+                if launch_time:
+                    launch_date = datetime.fromtimestamp(launch_time)
+                    print(f"✓ Token launched: {launch_date.strftime('%Y-%m-%d %H:%M:%S')}")
+                    return launch_time
+            
+            print("⚠️ Could not find token creation time")
+            return None
+            
+        except Exception as e:
+            print(f"❌ Error fetching launch time: {type(e).__name__}")
+            return None
+    
+    def calculate_launch_window(self, launch_timestamp, window_type):
+        """Calculate time range based on launch time"""
+        if not launch_timestamp:
+            # Fallback to relative windows
+            time_to = int(time.time())
+            
+            mapping = {
+                'first_5m': 5 * 60,
+                'first_24h': 24 * 60 * 60,
+                'first_7d': 7 * 24 * 60 * 60,
+                'first_30d': 30 * 24 * 60 * 60,
+                'last_1h': 1 * 60 * 60,
+                'last_24h': 24 * 60 * 60,
+                'last_7d': 7 * 24 * 60 * 60,
+                'last_30d': 30 * 24 * 60 * 60,
+                'all': 90 * 24 * 60 * 60
+            }
+            
+            seconds_back = mapping.get(window_type, 7 * 24 * 60 * 60)
+            time_from = time_to - seconds_back
+            
+            return (time_from, time_to)
+        
+        # Calculate from launch time
+        launch_time = launch_timestamp
+        
+        if window_type == 'first_5m':
+            return (launch_time, launch_time + 5 * 60)
+        elif window_type == 'first_24h':
+            return (launch_time, launch_time + 24 * 60 * 60)
+        elif window_type == 'first_7d':
+            return (launch_time, launch_time + 7 * 24 * 60 * 60)
+        elif window_type == 'first_30d':
+            return (launch_time, launch_time + 30 * 24 * 60 * 60)
+        elif window_type == 'all':
+            return (launch_time, int(time.time()))
+        else:
+            # Default: first 7 days
+            return (launch_time, launch_time + 7 * 24 * 60 * 60)
+    
+    def get_ohlcv_data_with_launch(self, pair_address, chain, launch_timestamp=None, 
+                                    window_type='first_7d', candle_size='5m', timeout=15):
+        """
+        COMPLETE VERSION: Fetch OHLCV data with support for:
+        - Launch-anchored windows (first_5m, first_24h, etc.)
+        - Relative windows (last_7d, last_30d, etc.)
+        - Different candle sizes (1m, 5m, 15m, 1h, 4h, 1d)
+        """
+        print(f"\n[2/3] Fetching candlestick data from Birdeye...")
+        print(f"Window type: {window_type}")
+        print(f"Candle size: {candle_size}")
+        
+        if not self.birdeye_api_key:
+            print("❌ Birdeye API key is required!")
+            return None
+        
+        # FIXED: Map candle size to Birdeye format
+        birdeye_candle_size = self.CANDLE_SIZE_MAPPING.get(candle_size, '5m')
+        
+        # Calculate time range
+        if window_type.startswith('first_'):
+            time_from, time_to = self.calculate_launch_window(launch_timestamp, window_type)
+            
+            if launch_timestamp:
+                launch_date = datetime.fromtimestamp(launch_timestamp)
+                from_date = datetime.fromtimestamp(time_from)
+                to_date = datetime.fromtimestamp(time_to)
+                print(f"✓ Launch time: {launch_date.strftime('%Y-%m-%d %H:%M:%S')}")
+                print(f"✓ Analysis window: {from_date.strftime('%Y-%m-%d %H:%M:%S')} to {to_date.strftime('%Y-%m-%d %H:%M:%S')}")
+        else:
+            # Relative window (last X days from now)
+            time_to = int(time.time())
+            
+            mapping = {
+                'last_1h': 1 * 60 * 60,
+                'last_5h': 5 * 60 * 60,
+                'last_24h': 24 * 60 * 60,
+                'last_3d': 3 * 24 * 60 * 60,
+                'last_7d': 7 * 24 * 60 * 60,
+                'last_30d': 30 * 24 * 60 * 60
+            }
+            
+            seconds_back = mapping.get(window_type, 7 * 24 * 60 * 60)
+            time_from = time_to - seconds_back
+        
+        params = {
+            'address': pair_address,
+            'type': birdeye_candle_size,  # FIXED: Now dynamic
+            'time_from': time_from,
+            'time_to': time_to,
+        }
+        
+        headers = {
+            'accept': 'application/json',
+            'x-chain': chain,
+            'X-API-KEY': self.birdeye_api_key
+        }
+        
+        try:
+            response = requests.get(self.birdeye_url, params=params, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+            
+            if not data.get('success'):
+                print("❌ Birdeye API returned an unsuccessful response")
+                return None
+            
+            items = data.get('data', {}).get('items', [])
+            
+            if not items:
+                print("❌ No candlestick data returned")
+                return None
+            
+            print(f"✓ Retrieved {len(items)} {candle_size} candles")
+            print(f"✓ Time range: {datetime.fromtimestamp(items[0]['unix_time'])} to {datetime.fromtimestamp(items[-1]['unix_time'])}")
+            
+            return self._normalize_candles(items)
+            
+        except requests.exceptions.RequestException as e:
+            print(f"❌ Error fetching OHLCV data: {type(e).__name__}")
             return None
     
     def get_volume_baseline(self, ohlcv_data, current_idx, lookback=15):

@@ -1,5 +1,5 @@
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import time
 from typing import List, Dict, Optional
@@ -13,15 +13,28 @@ class TwitterTweetExtractor:
     Fixed version with proper time filtering and query structure
     """
     
-    def __init__(self, api_key_pool: TwitterAPIKeyPool):
+    def __init__(
+        self,
+        api_key_pool: TwitterAPIKeyPool,
+        max_calls: Optional[int] = None,
+        deadline: Optional[float] = None,
+    ):
         """
         Initialize with API key pool
         
         Args:
             api_key_pool: TwitterAPIKeyPool instance managing multiple keys
+            max_calls: Ceiling on HTTP calls, retries included (None: no ceiling)
+            deadline: time.monotonic() value after which no call is started
         """
         self.api_pool = api_key_pool
         self.base_url = "https://api.twitterapi.io"
+        # Calls that returned no data, so callers can tell "none" from "failed"
+        self.failed_requests = 0
+        self.max_calls = max_calls
+        self.deadline = deadline
+        self.calls_made = 0
+        self.limit_reached = None  # why a call was refused, if one was
         
         print(f"[TWEET EXTRACTOR] Initialized with {self.api_pool.get_status()['active_keys']} active API keys")
     
@@ -41,6 +54,18 @@ class TwitterTweetExtractor:
         attempts = 0
         
         while attempts < max_retries:
+            timeout = 30
+            if self.max_calls is not None and self.calls_made >= self.max_calls:
+                self.limit_reached = 'Twitter call limit'
+            elif self.deadline is not None:
+                timeout = min(timeout, self.deadline - time.monotonic())
+                if timeout <= 0:
+                    self.limit_reached = 'request time limit'
+            if self.limit_reached:
+                print(f"[TWEET EXTRACTOR] Stopping: {self.limit_reached} reached")
+                self.failed_requests += 1
+                return None
+
             # Get next available key
             key_info = self.api_pool.get_next_key()
             
@@ -49,6 +74,7 @@ class TwitterTweetExtractor:
                     print(f"[TWEET EXTRACTOR] ❌ {NOT_CONFIGURED_MESSAGE}")
                 else:
                     print(f"[TWEET EXTRACTOR] ❌ No API keys available")
+                self.failed_requests += 1
                 return None
             
             api_key = key_info['api_key']
@@ -58,8 +84,9 @@ class TwitterTweetExtractor:
             url = f"{self.base_url}{endpoint}"
             headers = {'x-api-key': api_key}
             
+            self.calls_made += 1
             try:
-                response = requests.get(url, headers=headers, params=params, timeout=30)
+                response = requests.get(url, headers=headers, params=params, timeout=timeout)
                 
                 # Handle different response codes
                 if response.status_code == 200:
@@ -82,18 +109,20 @@ class TwitterTweetExtractor:
                 
                 else:
                     # Other error
-                    print(f"[TWEET EXTRACTOR] ⚠️  HTTP {response.status_code}: {response.text[:100]}")
+                    print(f"[TWEET EXTRACTOR] ⚠️  HTTP {response.status_code}")
                     attempts += 1
                     time.sleep(2)
                     continue
             
             except requests.exceptions.RequestException as e:
-                print(f"[TWEET EXTRACTOR] ⚠️  Request error: {e}")
+                # Type only: some requests errors quote header values (the key)
+                print(f"[TWEET EXTRACTOR] ⚠️  Request error: {type(e).__name__}")
                 attempts += 1
                 time.sleep(2)
                 continue
         
         print(f"[TWEET EXTRACTOR] ❌ All retry attempts failed for endpoint: {endpoint}")
+        self.failed_requests += 1
         return None
     
     
@@ -122,12 +151,12 @@ class TwitterTweetExtractor:
                 
                 else:
                     # Unix timestamp as string
-                    tweet_time = datetime.fromtimestamp(float(created_at_raw))
+                    tweet_time = datetime.fromtimestamp(float(created_at_raw), tz=timezone.utc).replace(tzinfo=None)
                     return tweet_time
             
             else:
                 # Unix timestamp as integer/float
-                tweet_time = datetime.fromtimestamp(created_at_raw)
+                tweet_time = datetime.fromtimestamp(created_at_raw, tz=timezone.utc).replace(tzinfo=None)
                 return tweet_time
         
         except Exception as e:
@@ -227,15 +256,19 @@ class TwitterTweetExtractor:
             if response:
                 print(f"   [DEBUG] Response keys: {list(response.keys())}")
             
-            if not response:
+            if response is None:
                 print(f"   → No response from API\n")
                 continue
             
-            tweets = response.get('tweets', [])
+            tweets = response.get('tweets')
+            
+            # HTTP 200 can still carry an error: that is not "no tweets"
+            if response.get('status') == 'error' or not isinstance(tweets, list):
+                self.failed_requests += 1
+                print(f"   → API returned an error response\n")
+                continue
             
             if not tweets:
-                if response:
-                    print(f"   [DEBUG] Full response: {response}")
                 print(f"   → No tweets found\n")
                 continue
             
@@ -264,8 +297,8 @@ class TwitterTweetExtractor:
                     'id': tweet.get('id'),
                     'text': tweet.get('text', ''),
                     'created_at': tweet_time,
-                    'author_id': tweet.get('author', {}).get('id'),
-                    'author_username': tweet.get('author', {}).get('userName'),
+                    'author_id': (tweet.get('author') or {}).get('id'),
+                    'author_username': (tweet.get('author') or {}).get('userName'),
                     'likes': tweet.get('likeCount', 0),
                     'retweets': tweet.get('retweetCount', 0),
                     'replies': tweet.get('replyCount', 0),
@@ -321,11 +354,14 @@ class TwitterTweetExtractor:
             
             response = self._make_request('/twitter/user/batch_info_by_ids', params)
             
-            if not response or response.get('status') != 'success':
+            if (not response or response.get('status') != 'success'
+                    or not isinstance(response.get('users'), list)):
                 print(f"   → Batch {i//100 + 1} failed")
+                if response is not None:  # None is already counted
+                    self.failed_requests += 1
                 continue
             
-            users = response.get('users', [])
+            users = response['users']
             
             for user in users:
                 user_id = str(user.get('id'))

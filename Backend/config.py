@@ -5,12 +5,27 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    """Read a positive integer; fall back to the default if unset or invalid."""
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        print(f"[CONFIG] {name} must be a positive integer - using {default}")
+        return default
+    return value
+
+
 class Config:
     """Base configuration."""
 
     # API Keys
     TWITTER_BEARER_TOKEN = os.environ.get('TWITTER_BEARER_TOKEN', '')
-    BIRDEYE_API_KEY = os.environ.get('BIRDEYE_API_KEY', '')
+    BIRDEYE_API_KEY = os.environ.get('BIRDEYE_API_KEY', '').strip()
     SOLANATRACKER_API_KEY = os.environ.get('SOLANATRACKER_API_KEY', '')
     HELIUS_API_KEY = os.environ.get("HELIUS_API_KEY", "")
     HELIUS_WEBHOOK_SECRET = os.environ.get("HELIUS_WEBHOOK_SECRET", "")
@@ -80,6 +95,15 @@ class Config:
     # Analysis rate limits
     ANALYZE_RATE_LIMIT_HOUR = "5 per hour"
     ANALYZE_RATE_LIMIT_DAY = "20 per day"
+
+    # Cost caps for one POST /api/analyze request. A full request at the
+    # defaults is 3 tokens x (2 pumps x 5 searches + 1 user lookup) = 33
+    # TwitterAPI.io calls, leaving 7 for retries under the ceiling.
+    ANALYZE_MAX_TOKENS = _positive_int_env('ANALYZE_MAX_TOKENS', 3)
+    ANALYZE_MAX_RALLIES_PER_TOKEN = _positive_int_env('ANALYZE_MAX_RALLIES_PER_TOKEN', 2)
+    ANALYZE_MAX_TWITTER_CALLS = _positive_int_env('ANALYZE_MAX_TWITTER_CALLS', 40)
+    # After this long no new token or Twitter call is started
+    ANALYZE_TIME_BUDGET_SECONDS = _positive_int_env('ANALYZE_TIME_BUDGET_SECONDS', 45)
 
     # Watchlist rate limits
     WATCHLIST_WRITE_LIMIT = "1000 per hour"

@@ -8,11 +8,12 @@ logger = logging.getLogger(__name__)
 setup_logging()
 from services.telemetry import init_telemetry
 init_telemetry()
-from flask import Flask, request, jsonify
+from flask import Flask, g, request, jsonify
 from flask_compress import Compress
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from auth import AuthService
 from config import Config
 from routes import analyze_bp, watchlist_bp, health_bp, wallets_bp, telegram_bp
 from redis import Redis
@@ -41,6 +42,14 @@ def get_rate_limit_key():
     if user_id:
         return f"user:{user_id}"
     return get_remote_address()
+
+
+def get_analyze_rate_limit_key():
+    """Per user for the analyze routes. Limits run before @require_auth does."""
+    if 'analyze_rate_key' not in g:
+        user = AuthService.get_current_user()
+        g.analyze_rate_key = f"user:{user.user_id}" if user else get_remote_address()
+    return g.analyze_rate_key
 
 
 def init_scheduler(app):
@@ -236,8 +245,11 @@ def start_wallet_monitoring():
 
 
 def _apply_rate_limits(limiter: Limiter):
-    limiter.limit(Config.ANALYZE_RATE_LIMIT_HOUR)(analyze_bp)
-    limiter.limit(Config.ANALYZE_RATE_LIMIT_DAY)(analyze_bp)
+    # methods excludes OPTIONS so CORS preflights do not use up the allowance
+    for limit in (Config.ANALYZE_RATE_LIMIT_HOUR, Config.ANALYZE_RATE_LIMIT_DAY):
+        limiter.limit(
+            limit, key_func=get_analyze_rate_limit_key, methods=['GET', 'POST']
+        )(analyze_bp)
     limiter.limit(Config.WATCHLIST_WRITE_LIMIT)(watchlist_bp)
     # wallets_bp uses the default limit (1000/hour) — analysis has its own per-route limits
     limiter.exempt(health_bp)
