@@ -20,10 +20,9 @@ class TwitterAPIKeyPool:
         Initialize the API key pool
         
         Args:
-            api_keys: List of dicts with format:
+            api_keys: List of dicts with format (see api_keys.load_api_keys):
                 [
-                    {'user_id': '405920194964049920', 'api_key': 'new1_f62e...', 'name': 'dnjunu'},
-                    {'user_id': '405944251155873792', 'api_key': 'new1_8c0a...', 'name': 'Ptrsamuelchinedu'},
+                    {'user_id': '<user id>', 'api_key': '<api key>', 'name': '<label>'},
                     ...
                 ]
             cooldown_minutes: Minutes to wait before retrying rate-limited keys
@@ -240,34 +239,17 @@ class TwitterAPIKeyPool:
 
 # Example usage
 if __name__ == "__main__":
-    # ALL 23 API keys from your list
-    all_api_keys = [
-        {'user_id': '405920194964049920', 'api_key': 'new1_f62eefe95d5349938ea4f77ca8f198ad', 'name': 'dnjunu'},
-        {'user_id': '405944251155873792', 'api_key': 'new1_8c0aabf38b194412903658bfc9c0bdca', 'name': 'Ptrsamuelchinedu'},
-        {'user_id': '405944945891999744', 'api_key': 'new1_f3d0911f1fb24d30b5ce170fa4ee950b', 'name': 'Ajnunu'},
-        {'user_id': '405945504339345408', 'api_key': 'new1_4a6403a6401f4287ab744137ec980938', 'name': 'Sub profile 2'},
-        {'user_id': '405946871811231744', 'api_key': 'new1_51f18ffecd3e4a1ebcf856f37b7a3030', 'name': 'Deeznaughts'},
-        {'user_id': '405947363161669632', 'api_key': 'new1_6142207fb46d49d4ad02720bd116b9d1', 'name': 'Dufflebag'},
-        {'user_id': '405948036192272384', 'api_key': 'new1_4fc2a52171f64859bebd963f48a9c737', 'name': 'Sub 32'},
-        {'user_id': '405949239307403264', 'api_key': 'new1_d523673110044e2cbf23c9ec76540b6a', 'name': 'Sub 38'},
-        {'user_id': '405950025102802944', 'api_key': 'new1_2bd178da0c1f40cd91cf748cc004f7cd', 'name': 'John Serpentine'},
-        {'user_id': '405950338090156032', 'api_key': 'new1_4c075edb9d4041d6bf75b7c7163e560f', 'name': 'Sub 28'},
-        {'user_id': '405950779036094464', 'api_key': 'new1_50d78a76c38a4eea909fbf8e31986a9e', 'name': 'Sub 1'},
-        {'user_id': '405951626647453696', 'api_key': 'new1_55c18cb2f58742ceb08ee0dd19ce2cdf', 'name': 'Sub 40'},
-        {'user_id': '405952074624286720', 'api_key': 'new1_ac102da13d1c45f8a843783edcf56628', 'name': 'Sub 4'},
-        {'user_id': '405952395836669952', 'api_key': 'new1_89a3956c3175453c9ed154de28a54e66', 'name': 'Sub 5'},
-        {'user_id': '405952953305808896', 'api_key': 'new1_8aca972dfa7e4bd1925c9cd936c1844e', 'name': 'Sub prof 3'},
-        {'user_id': '405953452893552640', 'api_key': 'new1_0c3667b1012441c6ade4ce6fc96433c1', 'name': 'Nedudev'},
-        {'user_id': '405953902593310720', 'api_key': 'new1_6a7ced7e00bf49c58f4d25a65cc0d055', 'name': 'Odunayo'},
-        {'user_id': '405954262653337600', 'api_key': 'new1_4b9de10350194f10b6edcef4370a7380', 'name': 'Oluyori'},
-        {'user_id': '405954603948982272', 'api_key': 'new1_887a7871ea984943a7b196509ba0d6e0', 'name': 'Osakwe orange'},
-        {'user_id': '405955050410430464', 'api_key': 'new1_415172ec5ff548248431255a551a2a22', 'name': 'Osakwe green'},
-        {'user_id': '405956028594667520', 'api_key': 'new1_c47359e9e7ea4fa7a435eaec14fb1d50', 'name': 'Sub 30'},
-        {'user_id': '405956647261962240', 'api_key': 'new1_92067fd503ed4e4b8a1d1631ee64cc11', 'name': 'Impulseibbleisnothing'},
-        {'user_id': '405957396843741184', 'api_key': 'new1_fdeebdfad8b743ada0d814fe6470a824', 'name': 'samuelptrchinedu'},
-        {'user_id': '405957918974935040', 'api_key': 'new1_c7638bc9b69f4dc6819298cf1fd0a78a', 'name': 'Tosin'},
-        {'user_id': '405958813309292544', 'api_key': 'new1_c46724fbcb184848b025c54ca4d77fe2', 'name': 'Wan'}
-    ]
+    # Keys come from the TWITTERAPI_IO_KEYS environment variable.
+    from dotenv import load_dotenv
+    if __package__:
+        from .api_keys import NOT_CONFIGURED_MESSAGE, load_api_keys
+    else:
+        from api_keys import NOT_CONFIGURED_MESSAGE, load_api_keys
+
+    load_dotenv()
+    all_api_keys = load_api_keys()
+    if not all_api_keys:
+        raise SystemExit(NOT_CONFIGURED_MESSAGE)
     
     # Initialize pool with all 23 keys
     pool = TwitterAPIKeyPool(all_api_keys)
